@@ -4,6 +4,7 @@ import { roleIs, type Operator, type Role } from '../turnover/handoff.js'
 
 export type Audience = 'organizer' | 'logistics' | 'gate' | 'public'
 export type NoticeKind = 'scheduled' | 'revised' | 'cancelled' | 'released' | 'admissions-open' | 'admissions-held' | 'admissions-restored' | 'admissions-closed'
+  | 'section-released' | 'corridor-released' | 'section-opened'
 
 export interface Notice {
   id: string
@@ -37,6 +38,9 @@ const targets: Record<NoticeKind, Audience[]> = {
   'admissions-held': ['organizer', 'gate', 'public'],
   'admissions-restored': ['organizer', 'gate', 'public'],
   'admissions-closed': ['gate', 'public'],
+  'section-released': ['organizer', 'logistics', 'gate'],
+  'corridor-released': ['logistics', 'gate'],
+  'section-opened': ['organizer', 'gate', 'public'],
 }
 
 export function notice(event: ScheduledEvent, version: number, kind: NoticeKind,

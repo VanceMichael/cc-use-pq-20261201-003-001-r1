@@ -8,6 +8,8 @@ import { ticketTotals, type Ticket } from '../visitors/tickets.js'
 import { operationsBoard } from './readiness.js'
 import { dockBoard, type FreightBooking } from './freight.js'
 import { acknowledge, inbox, publicNotices, type Delivery, type Notice } from './notices.js'
+import { sectionBoardView, corridorDetailView, sectionDetailView } from '../sections/board.js'
+import type { SectionRecord, CorridorRecord, SectionGate, SectionFitout } from '../sections/model.js'
 
 export class ControlBoard {
   constructor(private readonly service: VenueState) {}
@@ -53,8 +55,30 @@ export class ControlBoard {
       const attendance = ticketTotals(db.list<Ticket>('tickets').values(), event)
       const vehicles = [...db.list<FreightBooking>('freight').values()]
         .filter(item => item.eventId === event.id && item.state === 'inside').map(item => item.id)
+      const sectionRecords = [...db.list<SectionRecord>('sections').values()]
+        .filter(item => item.eventId === event.id)
+        .sort((a, b) => textCompare(a.sectionId, b.sectionId))
+      const sectionIds = new Set(sectionRecords.map(item => item.sectionId))
+      for (const booking of db.list<FreightBooking>('freight').values()) {
+        if (booking.eventId === event.id && booking.sectionId) sectionIds.add(booking.sectionId)
+      }
+      for (const ticket of db.list<Ticket>('tickets').values()) {
+        if (ticket.eventId === event.id && ticket.sectionId) sectionIds.add(ticket.sectionId)
+      }
+      const sectionViews = [...sectionIds].sort(textCompare).map(sectionId => {
+        const gateId = event.id + '__' + sectionId
+        return {
+          sectionId,
+          topology: this.service.agenda.section(sectionId) ?? null,
+          flow: sectionRecords.find(item => item.sectionId === sectionId) ?? null,
+          gate: db.get<SectionGate>('sectionGates', gateId) ?? null,
+          fitout: db.get<SectionFitout>('sectionFitouts', gateId) ?? null,
+          corridors: this.service.agenda.corridorsServingSection(sectionId),
+        }
+      })
       return {
         version: db.version, event, handoff, gate, fitout, attendance, vehicles,
+        sections: sectionViews,
         current: {
           predecessor, commissioning: { state: fitout.stage, pending: pendingTests(fitout) },
           admissions: admission(gate, event, predecessor, now),
@@ -78,6 +102,39 @@ export class ControlBoard {
         .sort((a, b) => a.start - b.start || textCompare(a.id, b.id))
       const openHandoffs = [...db.list<Handoff>('handoffs').values()].filter(item =>
         item.stage === 'working' && all.some(event => event.id === item.eventId && event.zoneId === zone.id))
+      const sectionIds = this.service.agenda.sectionsOfZone(zone.id)
+      const sectionStates = sectionIds.map(sectionId => {
+        const topology = this.service.agenda.section(sectionId)
+        const flows = [...db.list<SectionRecord>('sections').values()]
+          .filter(item => item.sectionId === sectionId)
+          .sort((a, b) => textCompare(a.eventId, b.eventId))
+        const corridorIds = this.service.agenda.corridorsServingSection(sectionId)
+        return {
+          id: sectionId,
+          name: topology?.name ?? sectionId,
+          personLimit: topology?.personLimit ?? null,
+          directEntry: topology?.directEntry ?? null,
+          corridorIds,
+          flows: flows.map(flow => ({
+            eventId: flow.eventId, recordId: flow.id, purpose: flow.purpose,
+            interval: { start: flow.start, end: flow.end }, stage: flow.stage,
+            releasedAt: flow.releasedAt, lastAction: flow.lastAction,
+            openObstructions: flow.obstructions.filter(o => o.resolvedAt === null).length,
+          })),
+        }
+      })
+      const corridorStates = [...this.service.agenda.topology.corridors.values()]
+        .filter(corridor => corridor.zoneId === zone.id || corridor.sectionIds.some(id => sectionIds.includes(id)))
+        .map(corridor => {
+          const record = db.get<CorridorRecord>('corridors', corridor.id)
+          return {
+            id: corridor.id, name: corridor.name, sectionIds: corridor.sectionIds,
+            stage: record?.stage ?? 'registered',
+            open: record ? record.stage === 'open' && !record.obstructions.some(o => o.resolvedAt === null) : false,
+            openObstructions: record?.obstructions.filter(o => o.resolvedAt === null).map(o => o.id) ?? [],
+            openedAt: record?.openedAt ?? null,
+          }
+        })
       return {
         version: db.version, zone,
         events: events.map(event => ({
@@ -88,6 +145,8 @@ export class ControlBoard {
           receivedClearance: this.service.predecessorBlock(db, event, now) === null,
         })),
         closures, openHandoffs,
+        sections: sectionStates,
+        corridors: corridorStates,
       }
     })
   }
@@ -139,17 +198,51 @@ export class ControlBoard {
 
   operations(actor: Operator, minute: number, horizon: number) {
     roleIs(actor, 'facilities', 'inspector', 'logistics', 'gate')
-    return this.service.ledger.read(db => ({
-      version: db.version,
-      ...operationsBoard(this.service.agenda, {
-        events: this.service.events(db),
-        handoffs: db.list<Handoff>('handoffs'),
-        fitouts: db.list<Fitout>('fitouts'),
-        gates: db.list<Gate>('gates'),
-        freight: [...db.list<FreightBooking>('freight').values()],
-        tickets: [...db.list<Ticket>('tickets').values()],
-      }, clock(minute), quantity(horizon, 'horizon', 1, 10080)),
-    }))
+    return this.service.ledger.read(db => {
+      const sectionBoard = sectionBoardView(db, this.service.agenda, clock(minute))
+      return {
+        version: db.version,
+        ...operationsBoard(this.service.agenda, {
+          events: this.service.events(db),
+          handoffs: db.list<Handoff>('handoffs'),
+          fitouts: db.list<Fitout>('fitouts'),
+          gates: db.list<Gate>('gates'),
+          freight: [...db.list<FreightBooking>('freight').values()],
+          tickets: [...db.list<Ticket>('tickets').values()],
+        }, clock(minute), quantity(horizon, 'horizon', 1, 10080)),
+        // Partition views are available both at the top level and under sectionBoard.
+        ...sectionBoard,
+        sectionBoard,
+      }
+    })
+  }
+
+  sectionsBoard(actor: Operator, minute: number, eventId?: string) {
+    void actor
+    return this.service.ledger.read(db =>
+      sectionBoardView(db, this.service.agenda, clock(minute), eventId))
+  }
+
+  sectionDetail(actor: Operator, id: string, minute: number) {
+    void actor
+    return this.service.ledger.read(db => sectionDetailView(db, this.service.agenda, id, clock(minute)))
+  }
+
+  corridorsBoard(actor: Operator, minute: number) {
+    void actor
+    return this.service.ledger.read(db =>
+      sectionBoardView(db, this.service.agenda, clock(minute)).corridors)
+  }
+
+  corridorDetail(actor: Operator, id: string, minute: number) {
+    void actor
+    return this.service.ledger.read(db => corridorDetailView(db, this.service.agenda, id, clock(minute)))
+  }
+
+  grantsBoard(actor: Operator, minute: number, eventId?: string) {
+    void actor
+    return this.service.ledger.read(db =>
+      sectionBoardView(db, this.service.agenda, clock(minute), eventId).grants)
   }
 
   gateQueue(actor: Operator, eventId: string) {

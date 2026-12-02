@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { BusinessError, identifier, quantity, requireCondition } from '../domain.js'
 
 export type Bucket = 'events' | 'fitouts' | 'handoffs' | 'closures' | 'freight' | 'tickets' | 'gates' | 'bulletins' | 'deliveries'
+  | 'sections' | 'corridors' | 'grants' | 'sectionFitouts' | 'sectionGates'
 
 interface Entity {
   id: string
@@ -21,6 +22,7 @@ const schema = [
 ].join(';\n')
 
 function canonical(input: unknown): string {
+  if (input === undefined) return 'null'
   if (input === null || typeof input !== 'object') {
     const encoded = JSON.stringify(input)
     requireCondition(encoded !== undefined && (typeof input !== 'number' || Number.isFinite(input)),
@@ -28,7 +30,10 @@ function canonical(input: unknown): string {
     return encoded
   }
   if (Array.isArray(input)) return '[' + input.map(canonical).join(',') + ']'
-  return '{' + Object.entries(input).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+  // Mirror JSON.stringify: object properties whose value is undefined are omitted.
+  return '{' + Object.entries(input)
+    .filter(([, value]) => value !== undefined)
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([key, value]) => JSON.stringify(key) + ':' + canonical(value)).join(',') + '}'
 }
 

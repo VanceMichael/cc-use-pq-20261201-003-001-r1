@@ -11,6 +11,12 @@ export interface Ticket {
   ticketClass: TicketClass
   holder: string
   party: number
+  /**
+   * Immutable partition attribution. Set at issue when the organizer sells a
+   * section-specific ticket, or bound at the section gate on first scan.
+   * A later sign-off of another section never rewrites this value.
+   */
+  sectionId: string | null
   state: 'issued' | 'inside' | 'used' | 'void'
   issuedAt: number
   enteredAt: number | null
@@ -24,6 +30,7 @@ export interface TicketInput {
   ticketClass: TicketClass
   holder: string
   party: number
+  sectionId?: string
 }
 
 export interface TicketTotals {
@@ -53,12 +60,18 @@ export function ticketTotals(tickets: Iterable<Ticket>, event: ScheduledEvent): 
   return totals
 }
 
-export function issue(event: ScheduledEvent, input: TicketInput, minute: number, all: Iterable<Ticket>): Ticket {
+export function issue(event: ScheduledEvent, input: TicketInput, minute: number, all: Iterable<Ticket>,
+  knownSections?: ReadonlySet<string>): Ticket {
   clock(minute)
   requireCondition(event.id === input.eventId && event.state === 'scheduled', 'BAD_EVENT', 'Event is not scheduled')
   requireCondition(minute < event.publicHours.end, 'SALES_CLOSED', 'Event no longer issues tickets')
   requireCondition(ticketClasses.includes(input.ticketClass), 'BAD_TICKET_CLASS', 'Unknown ticket class')
   const id = identifier(input.id)
+  const sectionId = input.sectionId === undefined || input.sectionId === null || input.sectionId === ''
+    ? null : identifier(input.sectionId, 'section id')
+  if (sectionId !== null && knownSections && knownSections.size > 0) {
+    requireCondition(knownSections.has(sectionId), 'UNKNOWN_SECTION', 'Ticket section is not part of this hall')
+  }
   const tickets = [...all]
   requireCondition(!tickets.some(ticket => ticket.id === id), 'TICKET_EXISTS', 'Ticket identifier already exists')
   const party = quantity(input.party, 'ticket party', 1, 30)
@@ -66,7 +79,7 @@ export function issue(event: ScheduledEvent, input: TicketInput, minute: number,
   if (party > remaining) throw new BusinessError('TICKET_CAPACITY', 'Event has insufficient ticket inventory', { remaining })
   return {
     id, eventId: event.id, eventRevision: event.revision, ticketClass: input.ticketClass,
-    holder: label(input.holder, 'ticket holder'), party, state: 'issued', issuedAt: minute,
+    holder: label(input.holder, 'ticket holder'), party, sectionId, state: 'issued', issuedAt: minute,
     enteredAt: null, exitedAt: null, voidReason: null,
   }
 }

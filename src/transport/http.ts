@@ -115,7 +115,8 @@ function statusFor(code: string): number {
   if (code === 'ROLE_REQUIRED') return 403
   if (code === 'METHOD_NOT_ALLOWED') return 405
   if (code === 'UNKNOWN_ROUTE' || code === 'UNKNOWN_EVENT' || code === 'UNKNOWN_BOOKING' ||
-      code === 'UNKNOWN_TICKET' || code === 'UNKNOWN_ITEM') return 404
+      code === 'UNKNOWN_TICKET' || code === 'UNKNOWN_ITEM' || code === 'UNKNOWN_SECTION_RECORD' ||
+      code === 'UNKNOWN_CORRIDOR' || code === 'UNKNOWN_GRANT') return 404
   if (code === 'UNSUPPORTED_MEDIA') return 415
   if (code === 'BODY_TOO_LARGE') return 413
   if (code.startsWith('BAD_') || code.startsWith('INVALID_') ||
@@ -150,6 +151,39 @@ function getResponse(router: CommandRouter, directory: OperatorDirectory, req: I
     allowedQuery(url, ['after', 'limit', 'event'])
     return router.board.audit(actor, queryInt(url, 'after', 0, 0, Number.MAX_SAFE_INTEGER),
       queryInt(url, 'limit', 100, 1, 500), queryId(url, 'event'))
+  }
+  if (path === '/v1/sections' || path === '/v1/partitions' || path === '/v1/areas') {
+    allowedQuery(url, ['event', 'eventId'])
+    const event = queryId(url, 'event') ?? queryId(url, 'eventId')
+    return router.board.sectionsBoard(actor, now, event)
+  }
+  if (path === '/v1/section-board' || path === '/v1/partition-board') {
+    allowedQuery(url, ['event', 'eventId'])
+    const event = queryId(url, 'event') ?? queryId(url, 'eventId')
+    return router.board.sectionsBoard(actor, now, event)
+  }
+  if (path === '/v1/sections/next' || path === '/v1/partitions/next' || path === '/v1/areas/next') {
+    allowedQuery(url, [])
+    return { nextReleasable: router.board.sectionsBoard(actor, now).nextReleasable }
+  }
+  const sectionResource = /^\/v1\/(sections|partitions|areas)\/([^/]+)$/.exec(path)
+  if (sectionResource) {
+    allowedQuery(url, [])
+    return router.board.sectionDetail(actor, pathId(sectionResource[2]), now)
+  }
+  if (path === '/v1/corridors' || path === '/v1/passages' || path === '/v1/aisles') {
+    allowedQuery(url, [])
+    return { corridors: router.board.corridorsBoard(actor, now) }
+  }
+  const corridorResource = /^\/v1\/(corridors|passages|aisles)\/([^/]+)$/.exec(path)
+  if (corridorResource) {
+    allowedQuery(url, [])
+    return router.board.corridorDetail(actor, pathId(corridorResource[2]), now)
+  }
+  if (path === '/v1/grants' || path === '/v1/access-grants' || path === '/v1/credentials') {
+    allowedQuery(url, ['event', 'eventId'])
+    const event = queryId(url, 'event') ?? queryId(url, 'eventId')
+    return { grants: router.board.grantsBoard(actor, now, event) }
   }
   const resource = /^\/v1\/(events|zones|docks|gates)\/([^/]+)$/.exec(path)
   if (resource) {

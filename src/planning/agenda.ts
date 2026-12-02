@@ -1,5 +1,6 @@
 import { at, BusinessError, clock, contains, identifier, interval, label, overlaps, peakDemand,
   quantity, requireCondition, requireItem, textCompare, unique, type Interval, type Reservation } from '../domain.js'
+import { normalizeTopology, type Topology } from '../sections/topology.js'
 
 export const zonesKinds = ['hall', 'outdoor', 'court'] as const
 export type ZoneKind = typeof zonesKinds[number]
@@ -26,6 +27,18 @@ export interface Site {
   docks: ResourcePool[]
   crewPools: ResourcePool[]
   powerBuses: ResourcePool[]
+  /** Optional east/west partition topology and shared corridors. */
+  sections?: unknown[]
+  corridors?: unknown[]
+  entrances?: unknown[]
+  partitions?: unknown[]
+  areas?: unknown[]
+  passages?: unknown[]
+  walkways?: unknown[]
+  channels?: unknown[]
+  entries?: unknown[]
+  vehicleGates?: unknown[]
+  accessPoints?: unknown[]
 }
 
 export interface EventProposal {
@@ -74,6 +87,7 @@ export class Agenda {
   private readonly crews: Map<string, ResourcePool>
   private readonly power: Map<string, ResourcePool>
   private readonly docks: Map<string, ResourcePool>
+  readonly topology: Topology
 
   constructor(readonly site: Site) {
     this.docks = loadPools(site.docks, 'dock limit')
@@ -90,10 +104,35 @@ export class Agenda {
         ...zone, name: label(zone.name), personLimit: quantity(zone.personLimit, 'person limit'),
       })
     }
+    this.topology = normalizeTopology(site)
+    // Topology is optional and descriptive; reference checks are enforced at the
+    // command boundary (booking/arrival), so advisory topology references never
+    // prevent the service from starting.
   }
 
   zone(id: string): Zone {
     return requireItem(this.zones, id, 'Zone')
+  }
+
+  /** Physical partition (section) by id, or undefined when the site has no such topology. */
+  section(id: string) {
+    return this.topology.sections.get(identifier(id, 'section id')) ?? null
+  }
+
+  corridor(id: string) {
+    return this.topology.corridors.get(identifier(id, 'corridor id')) ?? null
+  }
+
+  entrance(id: string) {
+    return this.topology.entrances.get(identifier(id, 'entrance id')) ?? null
+  }
+
+  corridorsServingSection(sectionId: string): string[] {
+    return this.topology.corridorsBySection.get(identifier(sectionId, 'section id')) ?? []
+  }
+
+  sectionsOfZone(zoneId: string): string[] {
+    return this.topology.sectionsByZone.get(identifier(zoneId, 'zone id')) ?? []
   }
 
   dock(id: string): ResourcePool {
